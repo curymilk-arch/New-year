@@ -43,15 +43,38 @@ const envelopeMarkup = `
 function encodeLetter(letter) {
   const text = JSON.stringify([letter.to, letter.from, letter.msg]);
   const bytes = new TextEncoder().encode(text);
-  const hex = [...bytes].map((byte) =>
-    byte.toString(16).padStart(2, "0")
-  ).join("");
+  let binary = "";
 
-  return `l${hex}`;
+  for (let index = 0; index < bytes.length; index += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
+  }
+
+  return `b${btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "")}`;
 }
 
 function decodeLetter(hash) {
   try {
+    if (hash.startsWith("#b")) {
+      const encoded = hash.slice(2).replace(/-/g, "+").replace(/_/g, "/");
+      const padded = encoded + "=".repeat((4 - encoded.length % 4) % 4);
+      const binary = atob(padded);
+      const bytes = Uint8Array.from(binary, (character) =>
+        character.charCodeAt(0)
+      );
+      const [to, from, msg] = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+      );
+
+      return {
+        to: String(to),
+        from: String(from),
+        msg: String(msg),
+      };
+    }
+
     if (!/^#l([0-9a-f]{2})+$/.test(hash)) {
       return null;
     }
