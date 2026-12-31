@@ -40,30 +40,70 @@ const envelopeMarkup = `
   </svg>
 `;
 
-function encodeLetter(letter) {
-  const text = JSON.stringify([letter.to, letter.from, letter.msg]);
-  const bytes = new TextEncoder().encode(text);
+function bytesToBase64Url(bytes) {
   let binary = "";
 
   for (let index = 0; index < bytes.length; index += 8192) {
     binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
   }
 
-  return `b${btoa(binary)
+  return btoa(binary)
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
-    .replace(/=+$/g, "")}`;
+    .replace(/=+$/g, "");
 }
 
-function decodeLetter(hash) {
+function bytesFromBase64Url(encoded) {
+  const normalized = encoded.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - normalized.length % 4) % 4);
+  const binary = atob(padded);
+
+  return Uint8Array.from(binary, (character) =>
+    character.charCodeAt(0)
+  );
+}
+
+async function encodeLetter(letter) {
+  const text = JSON.stringify([letter.to, letter.from, letter.msg]);
+  const bytes = new TextEncoder().encode(text);
+
+  if ("CompressionStream" in window) {
+    const stream = new Blob([bytes])
+      .stream()
+      .pipeThrough(new CompressionStream("deflate"));
+    const compressed = new Uint8Array(
+      await new Response(stream).arrayBuffer()
+    );
+
+    return `z${bytesToBase64Url(compressed)}`;
+  }
+
+  return `b${bytesToBase64Url(bytes)}`;
+}
+
+async function decodeLetter(hash) {
   try {
-    if (hash.startsWith("#b")) {
-      const encoded = hash.slice(2).replace(/-/g, "+").replace(/_/g, "/");
-      const padded = encoded + "=".repeat((4 - encoded.length % 4) % 4);
-      const binary = atob(padded);
-      const bytes = Uint8Array.from(binary, (character) =>
-        character.charCodeAt(0)
+    if (hash.startsWith("#z") && "DecompressionStream" in window) {
+      const bytes = bytesFromBase64Url(hash.slice(2));
+      const stream = new Blob([bytes])
+        .stream()
+        .pipeThrough(new DecompressionStream("deflate"));
+      const decompressed = new Uint8Array(
+        await new Response(stream).arrayBuffer()
       );
+      const [to, from, msg] = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(decompressed)
+      );
+
+      return {
+        to: String(to),
+        from: String(from),
+        msg: String(msg),
+      };
+    }
+
+    if (hash.startsWith("#b")) {
+      const bytes = bytesFromBase64Url(hash.slice(2));
       const [to, from, msg] = JSON.parse(
         new TextDecoder("utf-8", { fatal: true }).decode(bytes)
       );
@@ -153,15 +193,15 @@ function showComposer() {
     <form class="paper" id="letter-form">
 
       <label for="to">To</label>
-      <input id="to" maxlength="40" required placeholder="their name"
+      <input id="to" required placeholder="their name"
         autocomplete="off">
 
       <label for="msg">Your letter</label>
-      <textarea id="msg" maxlength="700" required
+      <textarea id="msg" required
         placeholder="The thing you want them to read first in 2027"></textarea>
 
       <label for="from">From</label>
-      <input id="from" maxlength="40" placeholder="your name"
+      <input id="from" placeholder="your name"
         autocomplete="off">
 
       <button type="submit">Seal it</button>
@@ -179,7 +219,7 @@ function showComposer() {
     };
   }
 
-  document.getElementById("letter-form").onsubmit = (event) => {
+  document.getElementById("letter-form").onsubmit = async (event) => {
     event.preventDefault();
 
     const to = draft.to.trim();
@@ -197,7 +237,7 @@ function showComposer() {
     };
 
     try {
-      const hash = `#${encodeLetter(current)}`;
+      const hash = `#${await encodeLetter(current)}`;
       history.replaceState(null, "", hash);
     } catch {
       // The current page can still show the sealed letter.
@@ -256,8 +296,8 @@ function showSealedLetter() {
   timer = setInterval(updateCountdown, 250);
 }
 
-function showSharePanel() {
-  const code = `#${encodeLetter(current)}`;
+async function showSharePanel() {
+  const code = `#${await encodeLetter(current)}`;
   const panel = createElement("div", null, "share");
   panel.append(
     createElement(
@@ -333,7 +373,7 @@ function showSharePanel() {
 
   const generatedLinks = createElement("div", null, "generated-links");
 
-  generateButton.onclick = () => {
+  generateButton.onclick = async () => {
     const names = [...new Set(
       recipientList.value
         .split(/[\n,]+/)
@@ -354,7 +394,7 @@ function showSharePanel() {
     const baseUrl = location.href.split("#")[0];
 
     for (const name of names) {
-      const link = `${baseUrl}#${encodeLetter({
+      const link = `${baseUrl}#${await encodeLetter({
         ...current,
         to: name,
       })}`;
@@ -506,10 +546,10 @@ function startFireworks() {
   animate();
 }
 
-function route() {
+async function route() {
   clearInterval(timer);
   mine = false;
-  current = decodeLetter(location.hash);
+  current = await decodeLetter(location.hash);
 
   if (current) {
     showSealedLetter();
